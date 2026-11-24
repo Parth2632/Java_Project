@@ -6,6 +6,13 @@ a student knows each topic and progress reports for parents and teachers.
 Built for UCS503P Software Engineering (2026-27 ODD), Thapar Institute of
 Engineering and Technology, Patiala.
 
+This is the **Java version** of MathVerse. The backend is Java (Spring Boot).
+The React frontend is unchanged from the original project, whose backend was
+Python (FastAPI). The Java backend was ported to give the same API, so the
+frontend cannot tell the two apart. How it was ported is in
+[docs/JAVA_BACKEND.md](docs/JAVA_BACKEND.md); the Python code remains in the
+git history.
+
 ## What it does
 
 - **Students** fight six bosses, one per maths topic: linear equations, area and
@@ -40,8 +47,45 @@ is in [docs/PRIVACY.md](docs/PRIVACY.md).
 | Area | Tools |
 |---|---|
 | Frontend | React 18, TypeScript, Vite, Tailwind CSS, MediaPipe Tasks Vision |
-| Backend | Java 21, Spring Boot 4, Spring Data JPA (Hibernate), SQLite, bcrypt, JWT; built with Maven |
+| Backend | Java 21, Spring Boot 4 (Spring MVC), Spring Data JPA (Hibernate), SQLite, bcrypt, JWT (jjwt); built with Maven |
 | Tests | JUnit 5 and MockMvc (backend), Vitest and React Testing Library (frontend) |
+| CI | GitHub Actions: backend tests and frontend checks on every push |
+
+## How the backend is organised
+
+A request passes through three layers, each in its own package under
+`backend/src/main/java/com/mathverse/`:
+
+1. **`security/`** — `AuthInterceptor` reads the bearer token before any
+   controller runs. A method marked `@SignedIn(roles = ...)` is refused with 401
+   or 403 unless the caller is signed in with an allowed role; the caller is
+   then handed to the method as a `@CurrentUser` parameter. The full Spring
+   Security filter chain is deliberately not used; only its bcrypt class is.
+2. **`controller/`** — thin classes that map each URL to one service call.
+3. **`service/`** — all the logic: question generation, mastery (BKT), scoring,
+   hints, reports. The services read and write the database through the
+   repositories in `model/`.
+
+`config/ErrorHandler` turns every error into the body the frontend expects:
+`{"detail": "message"}`, or for invalid input (422) a list of
+`{type, loc, msg}`.
+
+### API
+
+| Method and path | Who may call it | What it does |
+|---|---|---|
+| `GET /health` | anyone | Server status and whether demo mode is on |
+| `POST /auth/register` | anyone | Create an account (student, parent or teacher) |
+| `POST /auth/login` | anyone | Sign in; returns a login token |
+| `GET /auth/me` | signed in | The signed-in user |
+| `POST /auth/demo/{role}` | anyone, only when `DEMO_MODE=true` | Sign in as a seeded demo account |
+| `GET /students/me/progress` | student | Points, level, unlocked bosses, link code |
+| `POST /sessions` | student | Start a mission; returns the first question |
+| `GET /attempts/{id}/hint` | student | The hint for one of the student's own questions |
+| `POST /attempts/{id}/answer` | student | Answer a question; the server judges it and awards points |
+| `POST /guardians/links` | parent, teacher | Link to a student with their link code |
+| `GET /guardians/students` | parent, teacher | The linked students |
+| `GET /students/{id}/report` | the student, or a linked parent or teacher | The progress report |
 
 ## Run it locally
 
@@ -85,9 +129,21 @@ Open `http://localhost:5173`.
 
 | Setting | Effect |
 |---|---|
-| `DEMO_MODE=true` | Shows one-click demo buttons on the sign-in dialog. Run `mvnw spring-boot:run -Dspring-boot.run.arguments=--demo` once first (in `backend/`) to create the three demo accounts with sample data. Off by default. |
+| `DEMO_MODE=true` | Shows one-click demo buttons on the sign-in dialog. Create the three demo accounts with sample data first (see below). Off by default. |
 | `GROQ_API_KEY=...` | Lets a language model reword hints in character. Without it the built-in hints are used. |
 | `CORS_ORIGINS=...` | Comma-separated frontend addresses allowed to call the API. |
+
+### 4. Other backend commands
+
+Run from `backend/`. Each one runs, prints its result and exits; none starts
+the server.
+
+| Command | What it does |
+|---|---|
+| `mvnw spring-boot:run -Dspring-boot.run.arguments=--demo` | Creates the three demo accounts (student, parent, teacher) with sample history |
+| `mvnw spring-boot:run -Dspring-boot.run.arguments=--reset` | **Deletes all data** and recreates empty tables |
+| `mvnw package` | Builds `target/mathverse-backend-1.0.0.jar` (needed by `npm run check:camera`). On Windows, stop a running server first: it keeps the jar open |
+| `java -jar target/mathverse-backend-1.0.0.jar --verify-attempts "[...]"` | Checks stored answer rows: attention filled only where it was measured, NULL otherwise |
 
 ## Try it
 
@@ -113,17 +169,30 @@ npm run lint
 npm run build
 ```
 
-The backend suite covers sign-in and access control, the demo-login
-restrictions, the game rules, the mastery model, the correctness of every
-question type at every level, hints, and reports checked against hand-computed
-values, and that the API's JSON and error bodies have the exact shape the
-frontend expects. The frontend suite covers the camera consent flow
-(declining, denial, switching off mid-mission, and that no image is ever
-uploaded) and the dashboards.
+The backend has 503 tests. Every one of the original project's 443 Python
+tests has a Java counterpart; the rest are Java-only checks. They cover
+sign-in and access control, the demo-login restrictions, the game rules, the
+mastery model, the correctness of every question type at every level, hints,
+reports checked against hand-computed values, and that every endpoint's JSON
+and error bodies have the exact shape the frontend expects (`ContractTest`,
+`ApiShapeTest`). The tests use an in-memory database and their own secret, so
+they need no `.env`.
+
+The frontend has 225 tests, covering the camera consent flow (declining,
+denial, switching off mid-mission, and that no image is ever uploaded) and the
+dashboards.
 
 `npm run check:camera` (in `frontend/`, with both servers running and the
 backend built with `mvnw package`) runs the real app in headless Chrome with a
-pretend webcam and checks the stored rows afterwards.
+pretend webcam and checks the stored rows afterwards. It passes 32 of 32
+checks against the Java backend.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the backend tests and the
+frontend's test, typecheck, lint and build on every push and pull request.
+`check:camera` is not part of it, because it needs both servers and a browser.
+
+The table linking the project's required test cases (T1–T12) to the test
+classes is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Project layout
 
@@ -146,25 +215,46 @@ frontend/src/
 docs/
   ARCHITECTURE.md    how it works and how to explain it
   PRIVACY.md         what is collected and what is not
-  AUDIT_AND_PLAN.md  the audit this version was built from
-  JAVA_BACKEND.md    how the Java backend was ported from the original Python one
+  JAVA_BACKEND.md    how the Java backend was ported, phase by phase
+  WEBCAM_TEST_PLAN.md  the real-webcam checklist and its results
+  AUDIT_AND_PLAN.md  the audit the original version was built from
+.github/workflows/ci.yml         automatic tests on GitHub
 journals/, project-proposal/, project-report-prototype-stage/, srs/   coursework
 ```
+
+## Differences from the Python version
+
+The Java backend gives the same answers to the same requests: the same 81
+requests sent to both backends returned the same status codes. The remaining
+differences are small and deliberate, and none is visible in the app:
+
+- Validation errors (422) list `type`, `loc` and `msg` for each problem but
+  not Python's extra `input` and `ctx` fields. The frontend reads only `loc`
+  and `msg`.
+- The wording of the message for an invalid email address differs.
+- The list of headers allowed in the browser's CORS pre-check differs.
+- The demo accounts replay the same answers as before, so counts, wins and
+  level match, but their random questions and camera numbers differ.
+
+Details are in [docs/JAVA_BACKEND.md](docs/JAVA_BACKEND.md).
 
 ## Known limits
 
 - The attention estimate has been checked on one real device only (one
-  laptop webcam, Chrome, one person, 2026-11-16) and in a real browser with a
-  pretend webcam (`npm run check:camera`). The 2026-11-16 run used the
+  laptop webcam, Chrome, one person) and in a real browser with a pretend
+  webcam (`npm run check:camera`). The measured run (2026-11-16) used the
   original Python backend; the camera code is the same frontend code, so its
-  results stand for this version, and the camera was rechecked with the Java
-  backend on 2026-11-18. Other cameras, browsers, lighting
-  and devices are untested. Results and what is left are in
-  `docs/WEBCAM_TEST_PLAN.md`.
+  results stand for this version. Its "facing the screen" figures were taken
+  with the old head-turn limit of 25 degrees; the limit is now 30. The camera
+  was rechecked with the Java backend on 2026-11-18, without new
+  measurements. Other cameras, browsers, lighting and devices are untested.
+  Results and what is left are in `docs/WEBCAM_TEST_PLAN.md`.
 - The "on screen" figure reflects head direction, not eye gaze. On the tested
   laptop it caught turning away and leaving, but not looking down at the
   keyboard or lap. Its thresholds have not been tuned.
 - Mastery parameters are textbook defaults; with them, mastery moves quickly.
+- Hints reworded by Groq have not been tried with the Java backend, only the
+  built-in hints it falls back to.
 - The camera choice is made by whoever is using the device. This is suitable
   for a course demo; see "Before real deployment" in
   [docs/PRIVACY.md](docs/PRIVACY.md).
@@ -172,3 +262,7 @@ journals/, project-proposal/, project-report-prototype-stage/, srs/   coursework
 - Spider-Man and related characters belong to Marvel. They are used here in a
   non-commercial course project; the project is not affiliated with or endorsed
   by Marvel and should not be deployed publicly as it stands.
+
+## License
+
+MIT; see [LICENSE](LICENSE).
